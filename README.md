@@ -5,7 +5,7 @@
 Three heterogeneous AI agents independently deliberate over a transaction that has been
 cryptographically proven inside Creditcoin's trust domain (Attestcoin Protocol, BlockProver
 precompile `0x…FD2` on CC3 testnet). They vote in a secret ballot, debate, revise under
-documented rules, and only when quorum is met does the fleet authorize the on-chain action.
+documented rules, and only when quorum is met does the fleet issue a local EXECUTE decision.
 Every step — the proof, both ballots, every signature, the certificate — is recorded and
 independently verifiable. No centralized oracle operator, no single-model authority.
 
@@ -32,7 +32,7 @@ An optional fourth **LLM analyst** joins when any OpenAI-compatible endpoint is 
 (`QUORUMPROOF_LLM_URL` / `_MODEL` / `_API_KEY`). The default demo runs fully deterministic:
 zero paid services, zero keys, fully reproducible.
 
-## The pipeline (all of it real, all of it free)
+## The demo pipeline
 
 ```
 Ethereum mainnet tx
@@ -48,15 +48,15 @@ structured fact (from, to, value, receipt status) + factHash
    │  4. fleet deliberation: round 1 secret ballot → debate → round 2
    ▼
 signed QuorumCertificate (6 secp256k1 ballots bound to factHash)
-   │  5. enforcement: local signature audit, or QuorumRegistry submission
+   │  5. local signature audit
    ▼
 EXECUTE / REJECT — recorded, auditable, replayable
 ```
 
-Steps 1–4 run live in under 3 seconds. Try it:
+Run the demo against CC3 testnet with the locked dependencies.
 
 ```bash
-npm install
+npm ci
 npm run verify-live   # prove a real mainnet tx on CC3 testnet (reads only)
 npm run demo          # full fleet: EXECUTE path + REJECT path
 npm run serve         # dashboard at http://localhost:8787
@@ -79,13 +79,13 @@ npm run build         # tsc strict, green
 
 | Criterion (from the official brief) | What QuorumProof demonstrates | Where to look |
 |---|---|---|
-| **Meaningful, functional Attestcoin Protocol integration** (depth is a core scoring criterion) | The protocol IS the trust boundary: proof build (ProofBuilder), on-chain verification (BlockProver precompile via SDK `PrecompileBlockProver`), on-chain decoding (`EvmV1Decoder`), chain-key registry (`ChainInfo` precompile), and `QuorumRegistry` for writing decisions back | `src/attest/gateway.ts`, `scripts/verify-live.ts`, `contracts/QuorumRegistry.sol` |
+| **Meaningful, functional Attestcoin Protocol integration** (depth is a core scoring criterion) | The protocol IS the trust boundary: proof build (ProofBuilder), on-chain verification (BlockProver precompile via SDK `PrecompileBlockProver`), on-chain decoding (`EvmV1Decoder`), chain-key registry (`ChainInfo` precompile), and a local audit of the signed ballots | `src/attest/gateway.ts`, `scripts/verify-live.ts`, `contracts/QuorumRegistry.sol` |
 | **AI track: apps that process cryptographically verified cross-chain data to autonomously inform decisions** | Agents only ever see facts that passed precompile verification; they decide autonomously (two-round deliberation, no human in the loop) | `src/agents/`, `src/pipeline.ts` |
-| **…and trigger on-chain transactions without centralized oracle operators** | Quorum-gated EXECUTE authorizes on-chain action; `QuorumRegistry.submitDecision` records it as Creditcoin state (recovers all ballots on-chain); the fact itself arrived via precompile — no oracle operator anywhere | `contracts/QuorumRegistry.sol`, `src/chain/registry.ts` |
+| **…and trigger on-chain transactions without centralized oracle operators** | The demo produces a local EXECUTE or REJECT decision. The repository includes a proposed registry and submission client. On-chain submission is unverified (see limitations below). | `contracts/QuorumRegistry.sol`, `src/chain/registry.ts` |
 | **Original work created during the hackathon** | Authored 2026-09-06 for this event; git history is the provenance record | `git log` |
-| **Deployed on a testnet** | All live calls hit CC3 testnet (`rpc.cc3-testnet.creditcoin.network`); verified mainnet facts via the testnet's chainKey 3; registry contract ships ready to deploy (see faucet note) | `src/config.ts`, `docs/attestcoin-integration.md` |
+| **Deployed on a testnet** | All live calls hit CC3 testnet (`rpc.cc3-testnet.creditcoin.network`); verified mainnet facts via the testnet's chainKey 3; the registry is undeployed (see faucet note) | `src/config.ts`, `docs/attestcoin-integration.md` |
 | **Technical documentation of the setup** | `docs/attestcoin-integration.md` — endpoints, addresses, digest formats, trust model | `docs/` |
-| **Submission completeness** | repo + README (this file), integration summary, deck/whitepaper, demo video, demo script, checklist | `docs/submission-checklist.md` |
+| **Submission completeness** | repo + README (this file), integration summary, whitepaper, video production receipt, demo script, checklist | `docs/submission-checklist.md` |
 
 > The brief publishes no numeric judging weights. Where depth is called out — Attestcoin
 > utilization — QuorumProof goes deep: four distinct protocol touchpoints, all exercised live.
@@ -101,11 +101,11 @@ src/
     types.ts            facts, votes, certificates
     brains.ts           ledger / sentinel / meridian + optional LLM analyst
     fleet.ts            2-round deliberation, quorum gate, signature audit
-    certificate.ts      canonical ballot digest (byte-exact with the Solidity registry)
-  chain/registry.ts     certificate enforcement (local + on-chain submission)
+    certificate.ts      ballot digest used by the TypeScript signer and local auditor
+  chain/registry.ts     local signature audit and experimental registry client
   server.ts             node:http dashboard API
   web/                  dependency-free dashboard UI
-contracts/QuorumRegistry.sol   on-chain quorum gate (CC3-ready)
+contracts/QuorumRegistry.sol   proposed registry (undeployed)
 scripts/verify-live.ts          live Attestcoin proof CLI
 test/fleet.test.ts              offline quorum/certificate tests (10)
 design-shots/                   dashboard screenshots (Playwright)
@@ -115,19 +115,34 @@ docs/                           integration notes, demo script, submission check
 ## Testnet & cost story (zero-budget compliant)
 
 - Everything live runs against **CC3 testnet** and public Ethereum RPCs. No paid services,
-  no API keys, no secrets. `npm audit` is clean (0 vulnerabilities, prod and dev).
+  no API keys, no secrets for the default demo.
 - Precompile verification and on-chain decoding are `eth_call`s: **free, keyless, real.**
 - The optional on-chain WRITE (`QuorumRegistry`) needs CC3 testnet gas. Faucet path:
   Creditcoin Discord (`discord.gg/Gu43zTfmtc`, #buidl-ctc-qna for builder support) —
-  tokens are requested, never purchased. Until a faucet grant lands, the contract ships
-  with tests and the decision flow runs in local-enforcement mode (clearly labeled).
+  tokens are requested, never purchased. The demo verifies ballot signatures locally.
+
+## Dependency audit
+
+On 2026-12-03, `npm audit --omit=dev` reported four high-severity package findings
+for the committed lockfile. Two transitive dependencies carry the underlying advisories:
+
+- `@gluwa/usc-sdk@0.18.0 → axios@1.20.0 → follow-redirects@1.16.0` has three
+  redirect credential-handling advisories (GHSA-q3jh-wrc6-jgq8, GHSA-8r9p-f939-6h3c,
+  GHSA-mrwp-f3q8-3g9p).
+- `ethers@6.17.0 → ws@8.21.0` is affected by GHSA-37g9-w4hg-h9qr. npm also flags
+  `ethers` and its dependent `@gluwa/usc-sdk` through this chain.
+
+Neither affected leaf is declared directly in `package.json`. Including development
+dependencies, `npm audit` reported nine package findings (one moderate, six high,
+two critical). Rerun both commands for current advisory data.
 
 ## Honest limitations
 
 - Default agent brains are deterministic analytic evaluators (auditable, reproducible).
   The LLM analyst is wired but off by default so the demo never depends on a paid API.
 - `QuorumRegistry` is written for CC3 testnet deployment but is not yet deployed (faucet-gated);
-  the certificate flow is otherwise complete end to end.
+  the TypeScript signer uses ABI encoding while the contract uses packed encoding. They
+  compute different ballot digests, so funding alone would not enable signature verification.
 - Demo txs are fixed mainnet transfers chosen to sit below the testnet's attested height;
   any mainnet tx below that height works via the custom-input box.
 
