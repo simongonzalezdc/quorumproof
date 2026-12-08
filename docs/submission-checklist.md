@@ -1,23 +1,24 @@
-# BUIDL CTC 2026 Fall — submission checklist (FINAL, 2026-09-09)
+# BUIDL CTC 2026 Fall — historical submission checklist (2026-09-09; archived)
 
-Deadline: **2026-09-13 23:59:00 ET** (extended). Winner announcement 2026-09-20.
+Historical contest deadline: **2026-09-13 23:59:00 ET** (expired). Winner announcement 2026-09-20.
 
-## State (read first)
-- Final design = HEAD `8ba592e` + whitepaper artifact commit `95997ba` (The Chamber + midnight-ledger dark per DESIGN-SYSTEM.md incl. 5df3b17 amendment). Final gate **SHIP 14/14** — internal copy `docs/cfo-corpus/gates/final-quorumproof-0908.md`, evidence in `evidence-final-0908/quorumproof/` (both themes, judging frames, contrast tables, keyboard/evidence probes).
-- **Whitepaper PDF: DONE and committed** → `docs/whitepaper.pdf` (A4, 3pp, generated from `docs/whitepaper.md`; ledger-styled serif+mono). The form's "PDF URL" = the repo raw link once the repo is public:
-  `https://github.com/<owner>/<repo>/raw/main/docs/whitepaper.pdf`
-- **Demo video:** 2-min script locked (`docs/demo-script.md`). Production reassigned by CEO order to the **kinocut + Hyperframes lane** (screen-recorded live demo, both themes). **v2.1 DONE, gate PASS:** kyanite-chrome overlay pass (QP-VIDEO-v2.1) lifted the kinocut gate **67.4 → 80.2 — all 5 gating checks passed** (`assert_quality` min-score-80 PASS; receipt: `docs/demo-video-receipt.json` v21_block). Still **silent** (narration lane not provisioned). Upload (YouTube unlisted) is a CEO act; the URL slots into the form field below. This repo's `docs/demo-video.*` is owned by that lane.
-- Nothing is pushed, uploaded, or submitted until the CEO says go.
+## Status (read first)
+- **Gate / evidence status:** the historical 2026-09-09 **SHIP 14/14** claim and its cited paths (`docs/cfo-corpus/gates/final-quorumproof-0908.md` and `evidence-final-0908/quorumproof/`) are withdrawn — neither path exists in this repository, and the current UI audit verdict recorded for this task is **HOLD (tapTargets)**, not SHIP. The design system reference is `DESIGN-SYSTEM.md`.
+- **Whitepaper PDF:** tracked at `docs/whitepaper.pdf` (generated from `docs/whitepaper.md`).
+- **Demo video assets:** `docs/demo-script.md`, `docs/demo-video-receipt.json`, and stills (`docs/demo-video-v21-still-3.png`, `docs/demo-video-v21-still-46.png`, `docs/demo-video-v21-still-115.png`) exist in `docs/`; no video binary (`docs/demo-video.*`) is tracked in this repository.
+- **Registry status:** `QuorumRegistry` (`contracts/QuorumRegistry.sol`) is **not deployed** (faucet-gated), and the shipped TypeScript code (`src/agents/certificate.ts`) and Solidity contract compute different ballot digests. No on-chain decision enforcement or guarantee exists.
+- **Dependency audit:** `npm audit` is not clean (see `README.md` or run `npm audit --omit=dev` / `npm audit`).
+- Nothing in this historical checklist authorizes publishing, uploading, or external submission.
 
 ## Hard requirements (from the official brief)
 - [ ] Every team member: no criminal record / no pending cases / not sanctioned / legally permitted (solo dev — verify once)
 - [x] Meaningful, functional Attestcoin Protocol integration — live-verified (`npm run verify-live`)
 - [x] Working integration code running within the project — `src/attest/gateway.ts` + live demo
 - [x] Technical documentation — `docs/attestcoin-integration.md`
-- [x] Deployed on a testnet — all live calls hit CC3 testnet; registry deploy faucet-gated (documented)
+- [x] Deployed / verified on a testnet (reads only) — live proof verification and decoding hit CC3 testnet; `QuorumRegistry` itself is **not deployed** (faucet-gated)
 - [x] Original work created during the hackathon — git history from 2026-09-06
-- [ ] GitHub repository URL (public) with README — content final; **CEO: push `main`** (includes `docs/whitepaper.pdf`)
-- [ ] Project deck or whitepaper (PDF URL) — **`docs/whitepaper.pdf` committed (95997ba)**; URL = repo raw link after push
+- [x] GitHub repository URL (public) with README — `https://github.com/simongonzalezdc/quorumproof` (includes `docs/whitepaper.pdf`)
+- [x] Project deck or whitepaper (PDF URL) — `docs/whitepaper.pdf` committed (`95997ba`), URL `https://github.com/simongonzalezdc/quorumproof/raw/main/docs/whitepaper.pdf`
 - [ ] Prototype demo video URL — script + build final; kinocut lane produces, CEO uploads (YouTube unlisted OK), URL pasted here: `________`
 - [ ] Team info: first/last name, email, short bio, role, country of residence + citizenship (Telegram/X/LinkedIn/resume optional)
 
@@ -25,33 +26,33 @@ Deadline: **2026-09-13 23:59:00 ET** (extended). Winner announcement 2026-09-20.
 - [ ] Project name: **QuorumProof**
 - [ ] Project logo (optional; PNG/SVG) — `design-shots/` can be cropped, or skip (optional field)
 - [ ] Project sector: **AI**
-- [ ] Project description (short): "An agent fleet that reaches auditable, quorum-gated decisions from Attestcoin-verified cross-chain facts on Creditcoin — no centralized oracle, no single-model authority."
+- [ ] Project description (short): "A prototype agent fleet that reaches locally audited decisions from Attestcoin-verified cross-chain facts on Creditcoin. QuorumRegistry is not deployed; results are local demo decisions, not on-chain guarantees."
 - [ ] Attestcoin Protocol Integration Summary (paste from below)
-- [ ] GitHub repo URL: `https://github.com/<owner>/<repo>` (after CEO push)
-- [ ] Deck/whitepaper PDF URL: `https://github.com/<owner>/<repo>/raw/main/docs/whitepaper.pdf` (after CEO push)
-- [ ] Demo video URL: (kinocut output, after CEO upload)
+- [ ] GitHub repo URL: `https://github.com/simongonzalezdc/quorumproof`
+- [ ] Deck/whitepaper PDF URL: `https://github.com/simongonzalezdc/quorumproof/raw/main/docs/whitepaper.pdf`
+- [ ] Demo video URL: (no video binary in repo; pending upload if ever published)
 
-### Integration summary (paste-ready)
-> QuorumProof uses the Attestcoin Protocol as its trust boundary: the hosted
-> ProofBuilder generates an inclusion + continuity proof for a real Ethereum
-> mainnet transaction; the SDK's PrecompileBlockProver verifies it against the
-> BlockProver precompile (0x…FD2) on CC3 testnet via eth_call; the on-chain
-> EvmV1Decoder library turns the verified bytes into a structured fact; and the
-> QuorumRegistry contract (CC3-ready) records quorum-gated agent-fleet decisions
-> back on-chain with full EIP-191 ballot recovery. ChainInfo precompile keys map
-> the source chain. No centralized oracle operator anywhere in the loop.
+### Historical integration summary (not operational on-chain)
+> QuorumProof's prototype uses the Attestcoin Protocol to build an inclusion + continuity
+> proof for a real Ethereum mainnet transaction via ProofBuilder, verify it against the
+> BlockProver precompile (0x…FD2) on CC3 testnet via eth_call, and decode the verified
+> bytes via EvmV1Decoder into a structured fact for local agent-fleet deliberation and
+> local EIP-191 ballot signature auditing. ChainInfo precompile keys map the source chain.
+> QuorumRegistry is undeployed (faucet-gated) and its ballot digest differs from the
+> TypeScript signer, so no on-chain decision write is currently operational.
 
-## Before final submit (operator — done/verified where marked)
-- [x] `npm run build` green, `npm test` green (14/14 gate; offline suite 10 passing), `npm audit` documented
-- [x] `npm run demo` fresh run — EXECUTE + REJECT paths behave (re-verified at gate, 2026-09-09)
-- [x] Dashboard renders both themes console-zero at 1440×900 + 390×844 (gate evidence)
-- [ ] README rendered (screenshots load on GitHub) — verify after push
-- [ ] Tag `submission-v1` on the final commit (after kinocut video lands, before submit)
-- [ ] Ask in Discord #buidl-ctc-qna only if something is ambiguous (optional)
+## Local verification commands
+- `npm run build` — TypeScript compilation (`tsc -p tsconfig.json`)
+- `npm test` — 10 offline unit tests in `test/fleet.test.ts` (no network, no Solidity tests)
+- `npm run verify-live` — live Attestcoin proof + CC3 precompile verification + decode
+- `npm run demo` — local EXECUTE and REJECT fleet deliberation scenarios
+- `npm run serve` — local dashboard at `http://localhost:8787` (UI verdict currently **HOLD (tapTargets)**; historical 2026-09-09 console/theme gate evidence is absent)
+- `npm audit --omit=dev` / `npm audit` — reports transitive advisories (see `README.md`)
 
-## CEO ACT LIST — exact, in order (≤5)
-1. **Say go on the repo push** → `git push origin main` to the public GitHub repo (main @ `95997ba` or later), then tag `submission-v1`.
-2. **Upload the kinocut demo video** (YouTube unlisted) once the kinocut lane delivers it; paste the URL into the form field.
-3. **DoraHacks account + registration:** dorahacks.io/login (email OTP / Google / GitHub) → on https://dorahacks.io/hackathon/buidl-ctc-2026-fall click **Register as Hacker**.
-4. **Submit BUIDL** on the same page — paste the fields above (all copy final in this checklist).
-5. *(Optional, only if ranked/payout)* Confirm team KYC requirements with organizers via team@creditcoin.org or Discord; *(optional, unlocks on-chain writes)* Creditcoin Discord faucet → set `QUORUMPROOF_REGISTRY_ADDRESS` + `QUORUMPROOF_SUBMITTER_KEY`, deploy `contracts/QuorumRegistry.sol`, re-run demo on-chain. Never purchase tokens.
+## Archived CEO action list — expired; do not execute
+These steps were written for the September 2026 contest submission and are retained only as historical context; the deadline has passed and they are not active authorization.
+1. Historical repo push (`main`) and `submission-v1` tag step.
+2. Historical demo video upload step (no video file is tracked in this repository).
+3. Historical DoraHacks registration (`https://dorahacks.io/hackathon/buidl-ctc-2026-fall`).
+4. Historical BUIDL form submission.
+5. *(Optional historical note)* Team KYC confirmation; note that deploying `contracts/QuorumRegistry.sol` is faucet-gated and blocked on separate Engineering work to align the TypeScript and Solidity ballot digests. Never purchase tokens.

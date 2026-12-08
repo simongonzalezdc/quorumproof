@@ -55,18 +55,18 @@ optional (`QUORUMPROOF_REGISTRY_ADDRESS`, `QUORUMPROOF_SUBMITTER_KEY`,
    The fact hash that binds the whole decision is
    `keccak256(abi.encode(chainKey, headerNumber, txHash, verified))`.
 
-4. **Writing decisions back (QuorumRegistry)** — `contracts/QuorumRegistry.sol`
-   records the fleet's certificate on CC3: it recovers every ballot signature
-   (EIP-191 over the canonical ballot digest, byte-exact with
-   `src/agents/certificate.ts`), rejects duplicates/unregistered signers, applies
-   the quorum threshold, and emits `DecisionRecorded`. Submission is a real
-   transaction and therefore faucet-gated; the local-enforcement path (signature
-   audit + certificate) is complete and clearly labeled when no registry is
-   configured.
+4. **Writing decisions back (QuorumRegistry — not deployed, digest mismatch)** —
+   `contracts/QuorumRegistry.sol` is an undeployed contract intended to record
+   the fleet's certificate on CC3 (faucet-gated). Note that the shipped
+   TypeScript code (`src/agents/certificate.ts`) currently computes a different
+   ballot digest than `contracts/QuorumRegistry.sol` (ABI encoding vs packed
+   encoding), so on-chain submission is not currently operational; the
+   local-enforcement path (local signature audit + certificate) is what runs in
+   the demo.
 
-## Digest formats (interop contract)
+## Digest formats (current mismatch note)
 
-Ballot digest (identical in TS and Solidity):
+TypeScript ballot digest (`src/agents/certificate.ts` — `AbiCoder.encode`, padded):
 
 ```
 keccak256(abi.encode(
@@ -78,8 +78,11 @@ keccak256(abi.encode(
 ))
 ```
 
-Agents sign `personal_sign(digest)` (EIP-191). The contract recomputes
-`keccak256("\x19Ethereum Signed Message:\n32" ++ digest)` and `ecrecover`s.
+Note: `contracts/QuorumRegistry.sol` currently uses `abi.encodePacked(...)`
+instead of `abi.encode(...)`, so the TypeScript and Solidity ballot digests do
+not match until fixed by separate Engineering work. Agents sign `digest`
+locally via ethers `signMessage` and local auditing verifies with
+`verifyMessage`.
 Certificate hash: `keccak256(abi.encode("QUORUMPROOF_V1", factHash, policyId,
 decision, approvals, fleetSize))`.
 
