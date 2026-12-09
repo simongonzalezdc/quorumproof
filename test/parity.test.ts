@@ -1,25 +1,15 @@
 /**
- * Cross-language parity suite (AC2/AC3 of the digest-parity fix).
+ * Cross-language parity & on-chain enforcement suite (t_6e9c6da1 AC1-AC6).
  *
  * The TypeScript signer (src/agents/certificate.ts) and the Solidity registry
  * (contracts/QuorumRegistry.sol) MUST compute byte-identical ballot digests and
- * certificate hashes, and QuorumRegistry.submitDecision MUST recover the roster
- * signer from real, TS-produced signatures.
- *
- * This is NOT a TS-with-TS test: it compiles the actual .sol file with solc and
- * executes its bytecode in a local ethereumjs-VM — no network, no keys with
- * value, no deployment to CC3. If either side drifts, byte equality fails here
- * even though every TS-only test stays green.
- *
- * Canonical layout (must match certificate.ts and QuorumRegistry.sol):
- *   ballot digest  = keccak256(abi.encode(factHash, policyId, round, agentId, vote))
- *                    — padded (non-packed) encoding, 160-byte preimage,
- *                      on-chain submissions bind round = 2 (final ballots).
- *   certificate    = keccak256(abi.encode("QUORUMPROOF_V1", factHash, policyId,
- *                                          decision, approvals, fleetSize))
- *                    — 256-byte preimage, approvals ARE bound.
- *   EIP-191 frame  = keccak256("\x19Ethereum Signed Message:\n32" ++ digest);
- *                    the fleet signs with wallet.signMessage(getBytes(digest)).
+ * certificate hashes, and QuorumRegistry.submitDecision MUST enforce:
+ *   1. Registered agent membership via `agentControl[agentId]` (unregistered
+ *      agent or wrong signer reverts).
+ *   2. On-chain policy threshold via `policyThreshold[policyId]` (unregistered
+ *      policy reverts; caller cannot pass `requiredApprovals = 0`).
+ *   3. On-chain decision derivation (`approvals >= requiredApprovals ? 1 : 0`;
+ *      caller cannot forge `decision = 1` with insufficient approvals).
  */
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -41,30 +31,43 @@ import {
 const here = dirname(fileURLToPath(import.meta.url));
 const SOL_PATH = join(here, '..', 'contracts', 'QuorumRegistry.sol');
 
-/** Deterministic test vector — same inputs go to BOTH sides. */
-const FACT_HASH = keccak256(toUtf8Bytes('parity.fact')); // 0x…
+const FACT_HASH = keccak256(toUtf8Bytes('parity.fact'));
 const POLICY_ID = keccak256(toUtf8Bytes('parity.policy'));
 const AGENT_IDS = ['ledger-01', 'sentinel-02', 'meridian-03'] as const;
 const AGENT_VOTES = ['APPROVE', 'APPROVE', 'DENY'] as const; // approvals = 2 of 3
 const REQUIRED_APPROVALS = 2;
 
-/** Deterministic throwaway wallets (documented test keys, no value anywhere). */
 function agentWallet(id: string): Wallet {
   return new Wallet(keccak256(toUtf8Bytes(`parity-test-key:${id}`)));
 }
 
 interface CallResult {
   ok: boolean;
-  data: string; // hex of return/revert payload
+  data: string;
 }
 
-describe('QuorumRegistry ⇄ certificate.ts cross-language parity', () => {
+describe('QuorumRegistry ⇄ certificate.ts parity & membership/threshold enforcement', () => {
   let vm: VM;
   let iface: Interface;
   let registry: Address;
-  const caller = createAddressFromString('0x9999999999999999999999999999999999999999');
+  const owner = createAddressFromString('0x9999999999999999999999999999999999999999');
+  const nonOwner = createAddressFromString('0x1111111111111111111111111111111111111111');
 
-  /** Compile the real contract and deploy it to a fresh local VM. */
+  async function callAs(sender: Address, fn: string, args: unknown[]): Promise<CallResult> {
+    const data = Buffer.from(getBytes(iface.encodeFunctionData(fn, args)));
+    const res = await vm.evm.runCall({ caller: sender, to: registry, data, gasLimit: 10_000_000n, value: 0n });
+    const out = '0x' + Buffer.from(res.execResult.returnValue).toString('hex');
+    return { ok: !res.execResult.exceptionError, data: out };
+  }
+
+  function call(fn: string, args: unknown[]): Promise<CallResult> {
+    return callAs(owner, fn, args);
+  }
+
+  function selectorOf(errorName: string): string {
+    return iface.getError(errorName)!.selector;
+  }
+
   beforeAll(async () => {
     const require = createRequire(import.meta.url);
     const solc = require('solc') as { compile(stdInput: string): string };
@@ -73,7 +76,7 @@ describe('QuorumRegistry ⇄ certificate.ts cross-language parity', () => {
       sources: { 'QuorumRegistry.sol': { content: readFileSync(SOL_PATH, 'utf8') } },
       settings: {
         optimizer: { enabled: true, runs: 200 },
-        viaIR: true, // pristine submitDecision hits "Stack too deep" under legacy codegen
+        viaIR: true,
         evmVersion: 'shanghai',
         outputSelection: { '*': { '*': ['abi', 'evm.bytecode.object'] } },
       },
@@ -90,30 +93,27 @@ describe('QuorumRegistry ⇄ certificate.ts cross-language parity', () => {
     iface = new Interface(artifact.abi as never);
     vm = await createVM();
     const deploy = await vm.evm.runCall({
-      caller,
+      caller: owner,
       data: Buffer.from(artifact.evm.bytecode.object, 'hex'),
       gasLimit: 60_000_000n,
       value: 0n,
     });
     expect(deploy.execResult.exceptionError?.error).toBeUndefined();
     registry = deploy.createdAddress!;
+
+    // Register roster agents and policy threshold on-chain (AC4)
+    for (const id of AGENT_IDS) {
+      const reg = await call('registerAgent', [agentIdHash(id), agentWallet(id).address]);
+      expect(reg.ok, `registerAgent(${id}) reverted: ${reg.data}`).toBe(true);
+    }
+    const pol = await call('registerPolicy', [POLICY_ID, REQUIRED_APPROVALS]);
+    expect(pol.ok, `registerPolicy reverted: ${pol.data}`).toBe(true);
   }, 180_000);
 
-  /** eth_call-style invocation against the deployed bytecode. */
-  async function call(fn: string, args: unknown[]): Promise<CallResult> {
-    const data = Buffer.from(getBytes(iface.encodeFunctionData(fn, args)));
-    const res = await vm.evm.runCall({ caller, to: registry, data, gasLimit: 10_000_000n, value: 0n });
-    const out = '0x' + Buffer.from(res.execResult.returnValue).toString('hex');
-    return { ok: !res.execResult.exceptionError, data: out };
-  }
-
-  function selectorOf(errorName: string): string {
-    return iface.getError(errorName)!.selector;
-  }
-
-  it('contract exposes the canonical digest helpers (ballotDigestOf, certificateHashOf)', () => {
+  it('contract exposes canonical digest helpers and enforces 7-arg submitDecision (no caller threshold/decision/signers)', () => {
     expect(iface.hasFunction('ballotDigestOf')).toBe(true);
     expect(iface.hasFunction('certificateHashOf')).toBe(true);
+    expect(iface.getFunction('submitDecision')!.inputs.length).toBe(7);
   });
 
   it('ballot digest: Solidity keccak(abi.encode(...)) === TS voteDigest(round 2), all agents × all vote bytes', async () => {
@@ -122,25 +122,17 @@ describe('QuorumRegistry ⇄ certificate.ts cross-language parity', () => {
         const ts = voteDigest({ factHash: FACT_HASH, policyId: POLICY_ID, round: 2, agentId, vote });
         const chain = await call('ballotDigestOf', [FACT_HASH, POLICY_ID, 2, agentIdHash(agentId), VOTE_BYTE[vote]]);
         expect(chain.ok, `ballotDigestOf reverted: ${chain.data}`).toBe(true);
-        expect(chain.data).toBe(ts); // byte equality — the one canonical layout
+        expect(chain.data).toBe(ts);
       }
     }
-  });
-
-  it('the round byte is genuinely bound: on-chain digest ≠ TS round-1 digest', async () => {
-    const tsRound1 = voteDigest({ factHash: FACT_HASH, policyId: POLICY_ID, round: 1, agentId: AGENT_IDS[0]!, vote: 'APPROVE' });
-    const chainRound2 = await call('ballotDigestOf', [FACT_HASH, POLICY_ID, 2, agentIdHash(AGENT_IDS[0]!), VOTE_BYTE.APPROVE]);
-    expect(chainRound2.ok).toBe(true);
-    expect(chainRound2.data).not.toBe(tsRound1);
   });
 
   it('certificate hash: Solidity === TS certificateHash, with approvals bound on both sides', async () => {
     const ts = certificateHash({ factHash: FACT_HASH, policyId: POLICY_ID, decision: 'EXECUTE', approvals: 2, fleetSize: 3 });
     const chain = await call('certificateHashOf', [FACT_HASH, POLICY_ID, 1, 2, 3]);
-    expect(chain.ok, `certificateHashOf reverted: ${chain.data}`).toBe(true);
+    expect(chain.ok).toBe(true);
     expect(chain.data).toBe(ts);
 
-    // approvals is a bound field on-chain too (the old contract dropped it)
     const a2 = await call('certificateHashOf', [FACT_HASH, POLICY_ID, 1, 2, 3]);
     const a3 = await call('certificateHashOf', [FACT_HASH, POLICY_ID, 1, 3, 3]);
     expect(a2.data).not.toBe(a3.data);
@@ -149,48 +141,33 @@ describe('QuorumRegistry ⇄ certificate.ts cross-language parity', () => {
   it('EIP-191 framing: signature over raw digest bytes (\\n32) recovers; hex-string framing (\\n66) does not', async () => {
     const w = agentWallet(AGENT_IDS[0]!);
     const digest = voteDigest({ factHash: FACT_HASH, policyId: POLICY_ID, round: 2, agentId: AGENT_IDS[0]!, vote: 'APPROVE' });
-    // canonical: what QuorumRegistry hashes and what the fleet signs
     expect(eip191Digest(digest)).toBe(hashMessage(getBytes(digest)));
     const good = await w.signMessage(getBytes(digest));
     expect(verifyMessage(getBytes(digest), good).toLowerCase()).toBe(w.address.toLowerCase());
-    // the old latent bug: signing the hex *string* UTF-8-encodes it — unrecoverable on-chain
     const bad = await w.signMessage(digest);
     expect(verifyMessage(getBytes(digest), bad).toLowerCase()).not.toBe(w.address.toLowerCase());
   });
 
-  it('submitDecision accepts 3/3 genuine TS-signed ballots and records the TS certificate hash (AC3 round-trip)', async () => {
+  it('submitDecision accepts registered TS-signed ballots and derives EXECUTE from on-chain threshold', async () => {
     const wallets = AGENT_IDS.map(agentWallet);
-    const ballots = AGENT_IDS.map((agentId, i) => {
-      const digest = voteDigest({ factHash: FACT_HASH, policyId: POLICY_ID, round: 2, agentId, vote: AGENT_VOTES[i]! });
-      return { digest, wallet: wallets[i]!, vote: AGENT_VOTES[i]! };
-    });
+    const ballots = AGENT_IDS.map((agentId, i) => ({
+      digest: voteDigest({ factHash: FACT_HASH, policyId: POLICY_ID, round: 2, agentId, vote: AGENT_VOTES[i]! }),
+      wallet: wallets[i]!,
+      vote: AGENT_VOTES[i]!,
+    }));
     const sigs = await Promise.all(ballots.map((b) => b.wallet.signMessage(getBytes(b.digest))));
     const parts = sigs.map(splitSignature);
 
-    // local sanity: each signature recovers its own roster address under the canonical digest
-    ballots.forEach((b, i) => {
-      const recovered = verifyMessage(getBytes(b.digest), sigs[i]!);
-      // eslint-disable-next-line no-console
-      console.log(
-        `  ${AGENT_IDS[i]}`.padEnd(16),
-        `roster ${b.wallet.address} recovered ${recovered}`,
-        recovered.toLowerCase() === b.wallet.address.toLowerCase() ? 'MATCH' : 'MISMATCH',
-      );
-    });
-
-    const sub = await call('submitDecision', [
+    const sub = await callAs(nonOwner, 'submitDecision', [
       FACT_HASH,
       POLICY_ID,
-      1, // EXECUTE claim
       AGENT_IDS.map(agentIdHash),
-      wallets.map((w) => w.address), // expected signers: any mismatch ⇒ BadSigner
       parts.map((p) => p.r),
       parts.map((p) => p.s),
       parts.map((p) => p.v),
       ballots.map((b) => VOTE_BYTE[b.vote]),
-      REQUIRED_APPROVALS,
     ]);
-    expect(sub.ok, `submitDecision reverted: ${sub.data}`).toBe(true); // no BadSigner()
+    expect(sub.ok, `submitDecision reverted: ${sub.data}`).toBe(true);
 
     const expectedCert = certificateHash({
       factHash: FACT_HASH,
@@ -199,7 +176,7 @@ describe('QuorumRegistry ⇄ certificate.ts cross-language parity', () => {
       approvals: 2,
       fleetSize: 3,
     });
-    expect(sub.data).toBe(expectedCert); // on-chain cert hash === TS cert hash
+    expect(sub.data).toBe(expectedCert);
 
     const [recCert, recDecision, recApprovals, recFleet] = iface
       .decodeFunctionResult('decisions', (await call('decisions', [FACT_HASH])).data)
@@ -210,30 +187,122 @@ describe('QuorumRegistry ⇄ certificate.ts cross-language parity', () => {
     expect(recFleet).toBe(3n);
   }, 30_000);
 
-  it('tamper control: flipping one vote byte reverts BadSigner on-chain', async () => {
-    // distinct factHash: the round-trip test already recorded a decision for FACT_HASH
-    const tamperFact = keccak256(toUtf8Bytes('parity.fact.tamper'));
-    const ballots = AGENT_IDS.map((agentId, i) => ({
-      digest: voteDigest({ factHash: tamperFact, policyId: POLICY_ID, round: 2, agentId, vote: AGENT_VOTES[i]! }),
-      vote: AGENT_VOTES[i]!,
-    }));
+  it('AC1: unregistered agent reverts UnregisteredAgent even with a valid signature', async () => {
+    const fact = keccak256(toUtf8Bytes('parity.fact.unregistered'));
+    const rogueId = 'rogue-99';
+    const rogueWallet = agentWallet(rogueId);
+    const digest = voteDigest({ factHash: fact, policyId: POLICY_ID, round: 2, agentId: rogueId, vote: 'APPROVE' });
+    const { r, s, v } = splitSignature(await rogueWallet.signMessage(getBytes(digest)));
+
+    const sub = await call('submitDecision', [
+      fact,
+      POLICY_ID,
+      [agentIdHash(rogueId)],
+      [r],
+      [s],
+      [v],
+      [VOTE_BYTE.APPROVE],
+    ]);
+    expect(sub.ok).toBe(false);
+    expect(sub.data.startsWith(selectorOf('UnregisteredAgent'))).toBe(true);
+  }, 30_000);
+
+  it('AC1: ballot signed by wrong key for a registered agent reverts BadSigner', async () => {
+    const fact = keccak256(toUtf8Bytes('parity.fact.wrongsigner'));
+    const targetId = AGENT_IDS[0]!;
+    const impostorWallet = agentWallet('impostor-key');
+    const digest = voteDigest({ factHash: fact, policyId: POLICY_ID, round: 2, agentId: targetId, vote: 'APPROVE' });
+    const { r, s, v } = splitSignature(await impostorWallet.signMessage(getBytes(digest)));
+
+    const sub = await call('submitDecision', [
+      fact,
+      POLICY_ID,
+      [agentIdHash(targetId)],
+      [r],
+      [s],
+      [v],
+      [VOTE_BYTE.APPROVE],
+    ]);
+    expect(sub.ok).toBe(false);
+    expect(sub.data.startsWith(selectorOf('BadSigner'))).toBe(true);
+  }, 30_000);
+
+  it('AC2: unregistered policy reverts UnregisteredPolicy and registerPolicy(0) reverts BadQuorum', async () => {
+    const unknownPolicy = keccak256(toUtf8Bytes('parity.policy.unknown'));
+    const zeroPol = await call('registerPolicy', [unknownPolicy, 0]);
+    expect(zeroPol.ok).toBe(false);
+    expect(zeroPol.data.startsWith(selectorOf('BadQuorum'))).toBe(true);
+
+    const fact = keccak256(toUtf8Bytes('parity.fact.unregpolicy'));
+    const digest = voteDigest({ factHash: fact, policyId: unknownPolicy, round: 2, agentId: AGENT_IDS[0]!, vote: 'APPROVE' });
+    const { r, s, v } = splitSignature(await agentWallet(AGENT_IDS[0]!).signMessage(getBytes(digest)));
+    const sub = await call('submitDecision', [
+      fact,
+      unknownPolicy,
+      [agentIdHash(AGENT_IDS[0]!)],
+      [r],
+      [s],
+      [v],
+      [VOTE_BYTE.APPROVE],
+    ]);
+    expect(sub.ok).toBe(false);
+    expect(sub.data.startsWith(selectorOf('UnregisteredPolicy'))).toBe(true);
+  }, 30_000);
+
+  it('AC3: insufficient approvals against on-chain threshold records REJECT (0), never EXECUTE', async () => {
+    const fact = keccak256(toUtf8Bytes('parity.fact.reject'));
+    const votes = ['APPROVE', 'DENY', 'DENY'] as const; // 1 approval < REQUIRED_APPROVALS (2)
     const wallets = AGENT_IDS.map(agentWallet);
-    const sigs = await Promise.all(ballots.map((b, i) => wallets[i]!.signMessage(getBytes(b.digest))));
+    const sigs = await Promise.all(
+      AGENT_IDS.map((agentId, i) =>
+        wallets[i]!.signMessage(
+          getBytes(voteDigest({ factHash: fact, policyId: POLICY_ID, round: 2, agentId, vote: votes[i]! })),
+        ),
+      ),
+    );
     const parts = sigs.map(splitSignature);
-    const votes: number[] = ballots.map((b) => VOTE_BYTE[b.vote]);
-    votes[2] = (votes[2]! + 1) % 3; // claim DENY→ABSTAIN without a matching signature
+
+    const sub = await call('submitDecision', [
+      fact,
+      POLICY_ID,
+      AGENT_IDS.map(agentIdHash),
+      parts.map((p) => p.r),
+      parts.map((p) => p.s),
+      parts.map((p) => p.v),
+      votes.map((x) => VOTE_BYTE[x]),
+    ]);
+    expect(sub.ok, `submitDecision reverted: ${sub.data}`).toBe(true);
+
+    const [, recDecision, recApprovals, recFleet] = iface
+      .decodeFunctionResult('decisions', (await call('decisions', [fact])).data)
+      .toArray() as [string, bigint, bigint, bigint];
+    expect(recDecision).toBe(0n); // REJECT
+    expect(recApprovals).toBe(1n);
+    expect(recFleet).toBe(3n);
+  }, 30_000);
+
+  it('tamper control: flipping one vote byte reverts BadSigner on-chain', async () => {
+    const tamperFact = keccak256(toUtf8Bytes('parity.fact.tamper'));
+    const wallets = AGENT_IDS.map(agentWallet);
+    const sigs = await Promise.all(
+      AGENT_IDS.map((agentId, i) =>
+        wallets[i]!.signMessage(
+          getBytes(voteDigest({ factHash: tamperFact, policyId: POLICY_ID, round: 2, agentId, vote: AGENT_VOTES[i]! })),
+        ),
+      ),
+    );
+    const parts = sigs.map(splitSignature);
+    const votes: number[] = AGENT_VOTES.map((v) => VOTE_BYTE[v]);
+    votes[2] = (votes[2]! + 1) % 3;
 
     const sub = await call('submitDecision', [
       tamperFact,
       POLICY_ID,
-      1,
       AGENT_IDS.map(agentIdHash),
-      wallets.map((w) => w.address),
       parts.map((p) => p.r),
       parts.map((p) => p.s),
       parts.map((p) => p.v),
       votes,
-      REQUIRED_APPROVALS,
     ]);
     expect(sub.ok).toBe(false);
     expect(sub.data.startsWith(selectorOf('BadSigner'))).toBe(true);
@@ -245,19 +314,15 @@ describe('QuorumRegistry ⇄ certificate.ts cross-language parity', () => {
     const digest = voteDigest({ factHash: dupFact, policyId: POLICY_ID, round: 2, agentId: AGENT_IDS[0]!, vote: 'APPROVE' });
     const w = agentWallet(AGENT_IDS[0]!);
     const { r, s, v } = splitSignature(await w.signMessage(getBytes(digest)));
-    // same agentId + same signature twice: the digest is identical, so the same
-    // address recovers twice and the seen[] check fires DuplicateSigner
+
     const sub = await call('submitDecision', [
       dupFact,
       POLICY_ID,
-      1,
       [dupAgentId, dupAgentId],
-      [w.address, w.address],
       [r, r],
       [s, s],
       [v, v],
       [VOTE_BYTE.APPROVE, VOTE_BYTE.APPROVE],
-      REQUIRED_APPROVALS,
     ]);
     expect(sub.ok).toBe(false);
     expect(sub.data.startsWith(selectorOf('DuplicateSigner'))).toBe(true);

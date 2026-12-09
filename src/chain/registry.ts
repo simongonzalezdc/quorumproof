@@ -21,10 +21,15 @@ import { agentIdHash, splitSignature, voteDigest, VOTE_BYTE } from '../agents/ce
 import { cc3Provider, REGISTRY_ADDRESS } from '../config.js';
 
 export const QUORUM_REGISTRY_ABI = [
+  'event AgentRegistered(bytes32 indexed agentId, address indexed control)',
+  'event PolicyRegistered(bytes32 indexed policyId, uint8 requiredApprovals)',
   'event DecisionRecorded(bytes32 indexed certHash, bytes32 indexed factHash, bytes32 policyId, uint8 decision, uint8 approvals, uint8 fleetSize)',
-  'function submitDecision(bytes32 factHash, bytes32 policyId, uint8 decision, bytes32[] agentIds, address[] signers, bytes32[] r, bytes32[] s, uint8[] v, uint8[] votes, uint8 requiredApprovals) returns (bytes32)',
+  'function submitDecision(bytes32 factHash, bytes32 policyId, bytes32[] agentIds, bytes32[] r, bytes32[] s, uint8[] v, uint8[] votes) returns (bytes32)',
   'function decisions(bytes32) view returns (bytes32 certHash, uint8 decision, uint8 approvals, uint8 fleetSize, uint64 timestamp)',
+  'function agentControl(bytes32) view returns (address)',
+  'function policyThreshold(bytes32) view returns (uint8)',
   'function registerAgent(bytes32 agentId, address control) external',
+  'function registerPolicy(bytes32 policyId, uint8 requiredApprovals) external',
   // canonical digest helpers — byte-identical to src/agents/certificate.ts
   // (cross-language parity enforced by test/parity.test.ts)
   'function ballotDigestOf(bytes32 factHash, bytes32 policyId, uint8 round, bytes32 agentId, uint8 vote) view returns (bytes32)',
@@ -35,33 +40,58 @@ export const QUORUM_REGISTRY_ABI = [
  * Assemble the certificate submission payload for QuorumRegistry.submitDecision.
  * Signatures are EIP-191 personal_sign over the canonical ballot digest —
  * exactly what Fleet.collectSigned produced, so no re-signing is needed.
+ * Membership (`agentControl`) and threshold (`policyThreshold`) are enforced
+ * on-chain, so neither expected signers, threshold, nor decision is sent.
  */
 export function encodeSubmission(trace: DeliberationTrace): {
   factHash: string;
   policyId: string;
-  decision: number;
   agentIds: string[];
-  signers: string[];
   r: string[];
   s: string[];
   v: number[];
   votes: number[];
-  requiredApprovals: number;
 } {
   const finalVotes = trace.certificate.votes.filter((v) => v.round === 2);
   const rs = finalVotes.map((v) => splitSignature(v.signature ?? ''));
   return {
     factHash: trace.certificate.factHash,
     policyId: trace.certificate.policyId,
-    decision: trace.certificate.decision === 'EXECUTE' ? 1 : 0,
     agentIds: finalVotes.map((v) => agentIdHash(v.agentId)),
-    signers: finalVotes.map((v) => v.agentAddress),
     r: rs.map((x) => x.r),
     s: rs.map((x) => x.s),
     v: rs.map((x) => x.v),
     votes: finalVotes.map((v) => VOTE_BYTE[v.vote]),
-    requiredApprovals: trace.certificate.quorum.required,
   };
+}
+
+/**
+ * Ensure every roster agent and policy threshold in `trace` is registered on-chain
+ * before `submitDecision` runs (owner-only transactions; no-op when already matched).
+ */
+export async function ensureRosterAndPolicyRegistered(
+  registry: Contract,
+  trace: DeliberationTrace,
+): Promise<void> {
+  const finalVotes = trace.certificate.votes.filter((v) => v.round === 2);
+  for (const vote of finalVotes) {
+    const idHash = agentIdHash(vote.agentId);
+    const current = (await registry.getFunction('agentControl')(idHash)) as string;
+    if (current.toLowerCase() !== vote.agentAddress.toLowerCase()) {
+      const tx = await registry.getFunction('registerAgent')(idHash, vote.agentAddress);
+      await tx.wait();
+    }
+  }
+  const currentThreshold = Number(
+    await registry.getFunction('policyThreshold')(trace.certificate.policyId),
+  );
+  if (currentThreshold !== trace.certificate.quorum.required) {
+    const tx = await registry.getFunction('registerPolicy')(
+      trace.certificate.policyId,
+      trace.certificate.quorum.required,
+    );
+    await tx.wait();
+  }
 }
 
 export interface SubmissionResult {
@@ -111,18 +141,16 @@ export async function enforce(trace: DeliberationTrace): Promise<SubmissionResul
 
   const submitter: BaseWallet = new Wallet(key, cc3Provider());
   const registry = new Contract(REGISTRY_ADDRESS, QUORUM_REGISTRY_ABI, submitter);
+  await ensureRosterAndPolicyRegistered(registry, trace);
   const sub = encodeSubmission(trace);
   const tx = await registry.getFunction('submitDecision')(
     sub.factHash,
     sub.policyId,
-    sub.decision,
     sub.agentIds,
-    sub.signers,
     sub.r,
     sub.s,
     sub.v,
     sub.votes,
-    sub.requiredApprovals,
   );
   const receipt = await tx.wait();
   return {
