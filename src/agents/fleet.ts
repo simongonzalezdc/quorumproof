@@ -12,7 +12,7 @@
  *           confidence >= 0.5; else REJECT. Either way the outcome is a signed
  *           QuorumCertificate bound to the Attestcoin factHash.
  */
-import { getBytes, keccak256, verifyMessage, HDNodeWallet, Wallet } from 'ethers';
+import { BaseWallet, getBytes, keccak256, verifyMessage, Wallet } from 'ethers';
 import type {
   Brain,
 } from './brains.js';
@@ -56,17 +56,26 @@ function ballotBox(votes: Vote[]): string {
 
 interface AgentIdentity {
   brain: Brain;
-  wallet: HDNodeWallet;
+  wallet: BaseWallet;
 }
 
 export class Fleet {
   private readonly identities: AgentIdentity[];
   readonly quorum: QuorumConfig;
 
-  constructor(brains: Brain[] = defaultFleet(), quorum: QuorumConfig = DEFAULT_QUORUM) {
-    // One ephemeral secp256k1 identity per agent, created at fleet spawn.
-    // These sign the ballots; the QuorumRegistry contract recovers them on-chain.
-    this.identities = brains.map((brain) => ({ brain, wallet: Wallet.createRandom() }));
+  constructor(
+    brains: Brain[] = defaultFleet(),
+    quorum: QuorumConfig = DEFAULT_QUORUM,
+    fleetSeed: string | undefined = process.env.QUORUMPROOF_FLEET_SEED,
+  ) {
+    // One secp256k1 identity per agent: deterministic when fleetSeed is provided
+    // (so an on-chain QuorumRegistry roster matches across runs), or ephemeral otherwise.
+    this.identities = brains.map((brain) => ({
+      brain,
+      wallet: fleetSeed
+        ? new Wallet(keccak256(Buffer.from(`${fleetSeed}:${brain.id}`, 'utf8')))
+        : Wallet.createRandom(),
+    }));
     this.quorum = quorum;
   }
 
