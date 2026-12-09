@@ -1,0 +1,42 @@
+# CI for quorumproof: install from the lockfile, build (tsc), run the test suite.
+# One job on purpose. A required status check is matched by job name ("CI"), and two runs
+# reporting the same context name cannot be told apart by a name-based ruleset.
+# `npm run audit` is deliberately not run here: `npm audit --omit=dev` exits 1 today on known
+# advisories, and a required job that fails on every PR would block all merges.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  ci:
+    name: CI
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Node 22
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install
+        run: npm ci
+
+      - name: Build
+        run: npm run build
+
+      - name: Test
+        run: npm test
